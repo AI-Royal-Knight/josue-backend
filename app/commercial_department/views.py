@@ -17,7 +17,10 @@ def check_project_access(user, project_id):
     if user.role in ["admin", "project_admin"]:
         from app.project_admin.models import Project
         return Project.objects.filter(id=project_id, company=user.company).exists()
-    return user.accessible_projects.filter(id=project_id).exists()
+    qs = user.accessible_projects.filter(id=project_id)
+    if user.company:
+        qs = qs.filter(company=user.company)
+    return qs.exists()
 
 
 class VariationListCreateView(APIView):
@@ -39,6 +42,8 @@ class VariationListCreateView(APIView):
             variations = Variation.objects.filter(
                 project__in=user.accessible_projects
             )
+            if user.company:
+                variations = variations.filter(project__company=user.company)
 
         variations = variations.select_related("project", "created_by", "approved_by").prefetch_related("lines")
 

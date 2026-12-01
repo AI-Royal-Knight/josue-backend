@@ -379,6 +379,8 @@ class QuotationViewSet(viewsets.ModelViewSet):
                 if company:
                     qs = Quotation.objects.filter(project__company=company)
                 assigned_qs = Quotation.objects.filter(project__in=user.accessible_projects)
+                if company:
+                    assigned_qs = assigned_qs.filter(project__company=company)
                 qs = (qs | assigned_qs).distinct()
 
         # Filter by project if provided in query params
@@ -389,38 +391,14 @@ class QuotationViewSet(viewsets.ModelViewSet):
 
         return qs.order_by("-created_at")
 
-    @action(detail=True, methods=['patch'])
-    def approve(self, request, pk=None):
-        quotation = self.get_object()
-        if quotation.status == Quotation.Status.APPROVED:
-            return Response({"detail": "Quotation is already approved."}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # Recalculate quote_total from line items (supplier_price takes precedence over each)
-        import decimal
-        total = decimal.Decimal('0.0')
-        for item in quotation.line_items.all():
-            price = item.supplier_price if item.supplier_price is not None else item.each
-            discount = item.discount or decimal.Decimal('0.0')
-            qty = item.qty or decimal.Decimal('1.0')
-            # using float for percentage math to avoid complex decimal conversion, then convert back
-            line_total = float(qty) * float(price) * (1.0 - (float(discount) / 100.0))
-            total += decimal.Decimal(str(round(line_total, 2)))
-            
-        from django.utils import timezone
-        quotation.quote_total = total
-        quotation.status = Quotation.Status.APPROVED
-        quotation.fully_approved = True
-        quotation.po_created = True
-        quotation.date_po_created = timezone.now().date()
-        quotation.save(update_fields=['status', 'quote_total', 'fully_approved', 'po_created', 'date_po_created'])
-        
-        # Send PO email to supplier
+    def _send_po_email(self, quotation, request):
+        """Generate and email the Purchase Order PDF to the quotation supplier."""
         try:
             from .pdf_utils import generate_quotation_pdf
             from django.core.mail import EmailMessage
             from core.utils import get_frontend_url, get_default_from_email
             import os
-            
+
             logo_path = None
             company = request.user.company
             if not company or not company.company_logo:
@@ -432,23 +410,23 @@ class QuotationViewSet(viewsets.ModelViewSet):
                     logo_path = company.company_logo.path
                 except Exception:
                     pass
-                    
+
             if not logo_path:
                 base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
                 candidate = os.path.join(base_dir, "app", "static", "logo.png")
                 if os.path.exists(candidate):
                     logo_path = candidate
-                    
+
             pdf_bytes = generate_quotation_pdf(quotation, logo_path=logo_path)
-            
+
             email_to = quotation.supplier_email
             if not email_to and quotation.supplier and quotation.supplier.supplier:
                 email_to = quotation.supplier.supplier.user.email
-                
-            if email_to:
-                frontend_url = get_frontend_url(getattr(self, 'request', None))
+
+            recipients = [e.strip() for e in (email_to or "").split(",") if e.strip()]
+            if recipients:
+                frontend_url = get_frontend_url(request)
                 portal_link = f"{frontend_url}/supplier"
-                
                 subject = f"Purchase Order Created: {quotation.quote_ref}"
                 message = (
                     f"Hello,\n\n"
@@ -458,21 +436,119 @@ class QuotationViewSet(viewsets.ModelViewSet):
                     f"{portal_link}\n\n"
                     f"Thank you."
                 )
-                
                 email = EmailMessage(
                     subject,
                     message,
                     get_default_from_email(),
-                    [email_to]
+                    recipients,
                 )
                 email.attach(f"PurchaseOrder_{quotation.quote_ref}.pdf", pdf_bytes, "application/pdf")
                 email.send(fail_silently=True)
-                
         except Exception as e:
             print(f"Error sending PO email: {e}")
 
+    @action(detail=True, methods=['patch'])
+    def approve(self, request, pk=None):
+        quotation = self.get_object()
+        if quotation.status == Quotation.Status.APPROVED:
+            return Response({"detail": "Quotation is already approved."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Recalculate quote_total from line items (supplier_price takes precedence over each)
+        import decimal
+        total = decimal.Decimal('0.0')
+        for item in quotation.line_items.all():
+            price = item.supplier_price if item.supplier_price is not None else item.each
+            discount = item.discount or decimal.Decimal('0.0')
+            qty = item.qty or decimal.Decimal('1.0')
+            line_total = float(qty) * float(price) * (1.0 - (float(discount) / 100.0))
+            total += decimal.Decimal(str(round(line_total, 2)))
+
+        from django.utils import timezone
+        quotation.quote_total = total
+        quotation.status = Quotation.Status.APPROVED
+        quotation.fully_approved = True
+        quotation.po_created = True
+        quotation.date_po_created = timezone.now().date()
+        quotation.save(update_fields=['status', 'quote_total', 'fully_approved', 'po_created', 'date_po_created'])
+
+        self._send_po_email(quotation, request)
+
         serializer = self.get_serializer(quotation)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'])
+    def create_po(self, request, pk=None):
+        """Create and email a PO for an already-approved quotation."""
+        quotation = self.get_object()
+        if quotation.status != Quotation.Status.APPROVED:
+            return Response(
+                {"detail": "Quotation must be approved before a PO can be created."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if quotation.po_created:
+            return Response(
+                {"detail": "A Purchase Order has already been created for this quotation."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        from django.utils import timezone
+        quotation.po_created = True
+        quotation.date_po_created = timezone.now().date()
+        quotation.save(update_fields=['po_created', 'date_po_created'])
+
+        self._send_po_email(quotation, request)
+
+        return Response(self.get_serializer(quotation).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'])
+    def remind(self, request, pk=None):
+        """Send an RFQ reminder email to the supplier(s)."""
+        from django.core.mail import send_mail
+        from core.utils import get_frontend_url, get_default_from_email
+
+        quotation = self.get_object()
+        email_to = quotation.supplier_email
+        if not email_to and quotation.supplier and quotation.supplier.supplier:
+            email_to = quotation.supplier.supplier.user.email
+
+        recipients = [e.strip() for e in (email_to or "").split(",") if e.strip()]
+        if not recipients:
+            return Response(
+                {"detail": "No supplier email is set for this quotation."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        frontend_url = get_frontend_url(request)
+        portal_link = f"{frontend_url}/supplier"
+        supplier_link = (
+            f"{frontend_url}/supplier-quote/{quotation.supplier_token}"
+            if quotation.supplier_token
+            else portal_link
+        )
+        subject = f"Reminder: Request for Quotation {quotation.quote_ref}"
+        message = (
+            f"Hello,\n\n"
+            f"This is a reminder to submit your pricing for Request for Quotation {quotation.quote_ref}"
+            f" for project {quotation.project.project_name}.\n\n"
+            f"You can submit your quote in the Supplier Portal:\n{portal_link}\n\n"
+            f"Or use your direct quotation link:\n{supplier_link}\n\n"
+            f"Thank you."
+        )
+        try:
+            send_mail(
+                subject,
+                message,
+                get_default_from_email(),
+                recipients,
+                fail_silently=False,
+            )
+        except Exception as exc:
+            return Response(
+                {"detail": f"Failed to send reminder: {exc}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        return Response({"detail": "Reminder sent successfully."}, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=["post"])
     def toggle_signature(self, request, pk=None):
@@ -877,6 +953,8 @@ class CallOffListViewSet(viewsets.GenericViewSet, viewsets.mixins.ListModelMixin
             # Roles like contracts_manager, managers, supervisor, etc.
             # must only access line items for projects assigned to them
             qs = queryset.filter(quotation__project__in=user.accessible_projects)
+            if user.company:
+                qs = qs.filter(quotation__project__company=user.company)
 
         # Filter by project query param
         params = getattr(self.request, 'query_params', getattr(self.request, 'GET', {}))

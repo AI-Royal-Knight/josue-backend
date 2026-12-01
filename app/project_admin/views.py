@@ -126,6 +126,10 @@ class ProjectFinancialBreakdownView(APIView):
         except Project.DoesNotExist:
             return Response({"error": "Project not found"}, status=status.HTTP_404_NOT_FOUND)
 
+        if request.user.role != "super_admin" and not request.user.is_superuser:
+            if not request.user.company or project.company_id != request.user.company_id:
+                return Response({"error": "You do not have access to this project."}, status=status.HTTP_403_FORBIDDEN)
+
         start_date = project.start_date or project.created_at.date()
         today = date.today()
         
@@ -1018,6 +1022,8 @@ class DashboardRFIListView(APIView):
             rfis = RFI.objects.filter(project__company=user.company)
         else:
             rfis = RFI.objects.filter(project__in=user.accessible_projects)
+            if user.company:
+                rfis = rfis.filter(project__company=user.company)
 
         if user.role == "technical_department" or active_role == "technical_department":
             rfis = rfis.filter(assigned_to_technical_department=True)
@@ -1037,6 +1043,9 @@ class DashboardRFIListView(APIView):
             project = Project.objects.get(id=project_id)
         except Project.DoesNotExist:
             return Response({"error": "Project not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        if user.company and project.company_id != user.company_id and user.role != "super_admin" and not user.is_superuser:
+            return Response({"error": "You do not have access to this project."}, status=status.HTTP_403_FORBIDDEN)
 
         active_role = request.headers.get("X-Active-Role") or getattr(user, 'active_role', user.role)
         allowed_roles = [
@@ -1243,7 +1252,8 @@ class RFIAssignTechnicalView(APIView):
                     Notification.objects.create(
                         user=tu,
                         title="New RFI Assigned to Technical Department",
-                        message=f"RFI {rfi.rfi_number} for project '{rfi.project.project_name}' has been assigned to your department."
+                        body=f"RFI {rfi.rfi_number} for project '{rfi.project.project_name}' has been assigned to your department.",
+                        type=Notification.Type.INFO,
                     )
             except Exception as e:
                 print(f"Could not create notification for Technical Department: {e}")

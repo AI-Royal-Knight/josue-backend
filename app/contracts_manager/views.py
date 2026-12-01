@@ -25,6 +25,8 @@ class CMProjectListView(APIView):
             return Response({"detail": "Not authorized."}, status=status.HTTP_403_FORBIDDEN)
             
         projects = request.user.accessible_projects
+        if request.user.company:
+            projects = projects.filter(company=request.user.company)
         serializer = CMProjectSerializer(projects, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -43,6 +45,8 @@ class CMSubfolderUpdateView(APIView):
             return Response({"error": "Subfolder not found."}, status=status.HTTP_404_NOT_FOUND)
 
         # Check if the user is authorized to this project
+        if request.user.company and subfolder.folder.project.company_id != request.user.company_id:
+            return Response({"detail": "Not authorized to access this project's folders."}, status=status.HTTP_403_FORBIDDEN)
         if not request.user.accessible_projects.filter(id=subfolder.folder.project.id).exists():
             return Response({"detail": "Not authorized to access this project's folders."}, status=status.HTTP_403_FORBIDDEN)
 
