@@ -11,6 +11,30 @@ from datetime import date
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Helpers
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _safe_logo_path(logo_path: str | None) -> str | None:
+    """
+    ReportLab/xhtml2pdf cannot render SVG (and some newer raster formats).
+    Fall back to the bundled Tresta logo instead of failing PO generation.
+    """
+    if not logo_path or not os.path.exists(logo_path):
+        return None
+
+    if str(logo_path).lower().endswith((".svg", ".webp")):
+        fallback = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            "core",
+            "images",
+            "LOGO Gotham font.png",
+        )
+        return fallback if os.path.exists(fallback) else None
+
+    return logo_path
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Parsing
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -182,6 +206,7 @@ def generate_branded_po_pdf(parsed: dict, logo_path: str | None = None) -> bytes
     Generates a clean, compact branded Purchase Order PDF.
     Returns bytes of the PDF.
     """
+    logo_path = _safe_logo_path(logo_path)
     try:
         from reportlab.lib.pagesizes import A4
         from reportlab.lib import colors
@@ -234,9 +259,16 @@ def generate_branded_po_pdf(parsed: dict, logo_path: str | None = None) -> bytes
 
     logo_cell = ""
     if logo_path and os.path.exists(logo_path):
-        logo_img = Image(logo_path, width=50*mm, height=20*mm, kind="proportional")
-        logo_img.hAlign = 'LEFT'
-        logo_cell = logo_img
+        try:
+            logo_img = Image(logo_path, width=50*mm, height=20*mm, kind="proportional")
+            logo_img.hAlign = 'LEFT'
+            logo_cell = logo_img
+        except Exception:
+            logo_cell = Paragraph(
+                "<font color='#1e3a5f'><b>TRESTA</b></font>",
+                ParagraphStyle("logo", fontSize=18, fontName="Helvetica-Bold",
+                                textColor=brand_color)
+            )
     else:
         logo_cell = Paragraph(
             "<font color='#1e3a5f'><b>TRESTA</b></font>",
@@ -361,6 +393,7 @@ def generate_quotation_pdf(quotation, logo_path=None) -> bytes:
     """
     Generates a PDF for a given Quotation instance and returns it as bytes.
     """
+    logo_path = _safe_logo_path(logo_path)
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors
     from reportlab.lib.units import mm
@@ -491,6 +524,7 @@ def generate_branded_call_off_pdf(call_off_obj, logo_path=None) -> bytes:
     """
     Generates a PDF for a given OrderLineCallOff instance and returns it as bytes.
     """
+    logo_path = _safe_logo_path(logo_path)
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors
     from reportlab.lib.units import mm
@@ -618,6 +652,8 @@ def generate_combined_call_off_pdf(call_offs, logo_path=None):
     from reportlab.platypus import Image as RLImage
     import os
     from django.utils import timezone
+
+    logo_path = _safe_logo_path(logo_path)
 
     buffer = BytesIO()
     doc = SimpleDocTemplate(
