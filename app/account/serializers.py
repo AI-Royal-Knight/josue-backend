@@ -90,7 +90,7 @@ class SendInvitationSerializer(serializers.Serializer):
     role = serializers.CharField()
     secondary_role = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     company_id = serializers.IntegerField(required=False)
-    project_id = serializers.IntegerField(required=False)
+    project_id = serializers.UUIDField(required=False, allow_null=True)
 
     # Roles that cannot be invited through this endpoint under any circumstances
     BLOCKED_ROLES = {'super_admin'}

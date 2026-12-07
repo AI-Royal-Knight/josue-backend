@@ -532,6 +532,7 @@ class SendInvitationView(APIView):
             role=role,
             secondary_role=serializer.validated_data.get("secondary_role"),
             company=request.user.company,
+            project_id=serializer.validated_data.get("project_id"),
             invited_by=request.user,
             expires_at=timezone.now() + timezone.timedelta(days=7),
         )
@@ -593,6 +594,98 @@ class AllowedInviteRolesView(APIView):
             ],
             "caller_role": caller_role,
         })
+
+
+class PendingInvitationsView(APIView):
+    """Pending invitations visible to the current inviter/company."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(responses={200: dict})
+    def get(self, request):
+        invitations = Invitation.objects.filter(
+            status=Invitation.Status.PENDING
+        ).select_related("project", "company")
+
+        if request.user.role == UserAccount.Role.PROJECT_ADMIN:
+            invitations = invitations.filter(invited_by=request.user)
+        elif request.user.role not in [UserAccount.Role.SUPER_ADMIN] and request.user.company:
+            invitations = invitations.filter(company=request.user.company)
+
+        frontend_url = get_frontend_url(request)
+        data = []
+        for invitation in invitations.order_by("-created_at"):
+            data.append({
+                "id": str(invitation.id),
+                "email": invitation.email,
+                "role": invitation.role,
+                "role_display": dict(UserAccount.Role.choices).get(invitation.role, invitation.role),
+                "project_id": str(invitation.project_id) if invitation.project_id else None,
+                "project_name": invitation.project.project_name if invitation.project else None,
+                "expires_at": invitation.expires_at,
+                "is_expired": invitation.is_expired(),
+                "invitation_link": f"{frontend_url}/accept-invite/{invitation.token}",
+            })
+        return Response(data, status=status.HTTP_200_OK)
+
+
+class ResendInvitationView(APIView):
+    """Resend a pending invitation without creating a duplicate row."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(responses={200: dict})
+    def post(self, request, pk):
+        try:
+            invitation = Invitation.objects.select_related("project", "company").get(pk=pk)
+        except Invitation.DoesNotExist:
+            return Response({"error": "Invitation not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if invitation.status == Invitation.Status.ACCEPTED:
+            return Response({"error": "This invitation has already been accepted."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if request.user.role == UserAccount.Role.PROJECT_ADMIN and invitation.invited_by_id != request.user.id:
+            return Response({"error": "You can only resend invitations you created."}, status=status.HTTP_403_FORBIDDEN)
+
+        if (
+            invitation.company
+            and request.user.company
+            and invitation.company_id != request.user.company_id
+            and request.user.role not in [UserAccount.Role.SUPER_ADMIN, UserAccount.Role.ADMIN]
+        ):
+            return Response({"error": "You do not have access to this invitation."}, status=status.HTTP_403_FORBIDDEN)
+
+        invitation.status = Invitation.Status.PENDING
+        invitation.expires_at = timezone.now() + timezone.timedelta(days=7)
+        invitation.save(update_fields=["status", "expires_at"])
+
+        frontend_url = get_frontend_url(request)
+        invitation_link = f"{frontend_url}/accept-invite/{invitation.token}"
+        role_display = dict(UserAccount.Role.choices).get(invitation.role, invitation.role)
+        company_name = invitation.company.company_name if invitation.company else "our platform"
+        subject = f"Invitation to join as {role_display}"
+        message = (
+            f"Hello,\n\n"
+            f"You have been invited to join {company_name} as a {role_display}.\n"
+            f"Please click the link below to accept your invitation and set up your account:\n"
+            f"{invitation_link}\n\n"
+            f"This link will expire in 7 days.\n\n"
+            f"Thank you."
+        )
+        html_message = render_to_string('emails/invite_email.html', {
+            'role_display': role_display,
+            'company_name': company_name,
+            'invitation_link': invitation_link,
+        })
+        send_mail(
+            subject,
+            message,
+            get_default_from_email(),
+            [invitation.email],
+            fail_silently=False,
+            html_message=html_message,
+        )
+        return Response({"success": True, "message": "Invitation resent successfully."}, status=status.HTTP_200_OK)
 
 
 class ValidateInvitationView(APIView):
@@ -734,6 +827,8 @@ class AcceptInvitationView(APIView):
                 company=invitation.company,
                 project=invitation.project
             )
+        if invitation.project:
+            user.assigned_projects.add(invitation.project)
         
         # Mark invitation as accepted
         invitation.status = Invitation.Status.ACCEPTED
@@ -1103,6 +1198,17 @@ class UsersListView(APIView):
 
             # ── Enforce who can approve whom ─────────────────────────────────
             caller_role = request.user.role
+
+            # A Project Admin may only approve management users they invited.
+            if caller_role == UserAccount.Role.PROJECT_ADMIN and user.role != UserAccount.Role.EMPLOYEE:
+                if not Invitation.objects.filter(
+                    email__iexact=user.email,
+                    invited_by=request.user,
+                ).exists():
+                    return Response(
+                        {"error": "You can only approve users you invited from this dashboard."},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
 
             if user.role == UserAccount.Role.EMPLOYEE:
                 # Only document controllers can approve mobile app users

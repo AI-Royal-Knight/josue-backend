@@ -7,6 +7,8 @@ from .views import (
     LogoutView,
     SendInvitationView,
     AllowedInviteRolesView,
+    PendingInvitationsView,
+    ResendInvitationView,
     ValidateInvitationView,
     AcceptInvitationView,
     ForgotPasswordView,
@@ -38,6 +40,8 @@ urlpatterns = [
     
     # Invitations
     path('invitations/send/', SendInvitationView.as_view(), name='Send Invitation'),
+    path('invitations/pending/', PendingInvitationsView.as_view(), name='Pending Invitations'),
+    path('invitations/<uuid:pk>/resend/', ResendInvitationView.as_view(), name='Resend Invitation'),
     path('invitations/allowed-roles/', AllowedInviteRolesView.as_view(), name='Allowed Invite Roles'),
     path('invitations/validate/<uuid:token>/', ValidateInvitationView.as_view(), name='Validate Invitation'),
     path('invitations/accept/', AcceptInvitationView.as_view(), name='Accept Invitation'),
