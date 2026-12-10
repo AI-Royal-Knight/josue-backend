@@ -84,6 +84,7 @@ def _serialize_invoice(inv: UserInvoice) -> dict:
         "variationSheetNo": inv.variation_sheet_no,
         "nfiProformaNo": inv.proforma_no,
         "project": inv.project.project_name if inv.project else "",
+        "projectId": str(inv.project_id) if inv.project_id else "",
         "workArea": inv.work_area,
         "workSection": inv.work_section,
         "description": inv.description,
