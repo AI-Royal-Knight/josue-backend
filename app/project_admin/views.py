@@ -901,6 +901,14 @@ class ProjectFoldersBulkUpdateView(APIView):
                                 )
                                 # Ensure user can see the project
                                 user_obj.assigned_projects.add(project)
+                                if user_obj.role == UserAccount.Role.EMPLOYEE:
+                                    from app.account.models import RoleAssignment
+                                    RoleAssignment.objects.get_or_create(
+                                        user=user_obj,
+                                        role=UserAccount.Role.EMPLOYEE,
+                                        project=project,
+                                        defaults={"company": project.company},
+                                    )
                             except UserAccount.DoesNotExist:
                                 pass
 

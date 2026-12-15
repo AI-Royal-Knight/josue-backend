@@ -84,6 +84,15 @@ class CMSubfolderUpdateView(APIView):
                 try:
                     user_obj = UserAccount.objects.get(id=user_id)
                     user_obj.assigned_projects.add(subfolder.folder.project)
+                    # Folder assignment grants project access to app users even if
+                    # they have not been assigned to the project through a role yet.
+                    if user_obj.role == UserAccount.Role.EMPLOYEE:
+                        RoleAssignment.objects.get_or_create(
+                            user=user_obj,
+                            role=UserAccount.Role.EMPLOYEE,
+                            project=subfolder.folder.project,
+                            defaults={"company": subfolder.folder.project.company},
+                        )
                 except UserAccount.DoesNotExist:
                     pass
 

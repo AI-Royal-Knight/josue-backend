@@ -257,8 +257,12 @@ class UserAccount(
                 return Project.objects.filter(company=self.company)
             return Project.objects.none()
             
+        from django.db.models import Q
         project_ids = RoleAssignment.objects.filter(user=self, role=active_role).values_list('project_id', flat=True)
-        return Project.objects.filter(id__in=project_ids)
+        assigned_ids = self.assigned_projects.values_list('id', flat=True)
+        return Project.objects.filter(
+            Q(id__in=project_ids) | Q(id__in=assigned_ids)
+        )
 
     @property
     def is_super_admin(self):
