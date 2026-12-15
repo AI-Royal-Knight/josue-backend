@@ -36,6 +36,8 @@ class SupplierInvitationAcceptSerializer(serializers.Serializer):
     last_name = serializers.CharField(max_length=80, required=False, allow_blank=True)
     company_name = serializers.CharField(max_length=255, required=False, allow_blank=True)
     password = serializers.CharField(min_length=8, write_only=True, required=False, allow_blank=True)
+    eom_payment_terms = serializers.IntegerField(required=False, min_value=0, max_value=365)
+    credit_limit = serializers.DecimalField(required=False, max_digits=15, decimal_places=2, min_value=0)
 
 
 class SupplierCompanyRelationshipSerializer(serializers.ModelSerializer):
@@ -64,12 +66,18 @@ class SupplierCompanyRelationshipSerializer(serializers.ModelSerializer):
         return None
 
 
+class SupplierCompanyUpdateSerializer(serializers.Serializer):
+    eom_payment_terms = serializers.IntegerField(required=False, min_value=0, max_value=365)
+    credit_limit = serializers.DecimalField(required=False, max_digits=15, decimal_places=2, min_value=0)
+
+
 class SupplierInvoiceSerializer(serializers.ModelSerializer):
     company_id = serializers.CharField(source="company.id", read_only=True)
     company_name = serializers.CharField(source="company.company_name", read_only=True)
     supplier_name = serializers.CharField(source="company_supplier.supplier.company_name", read_only=True)
     supplier_email = serializers.CharField(source="company_supplier.supplier.user.email", read_only=True)
     file_url = serializers.SerializerMethodField()
+    total_amount = serializers.SerializerMethodField()
     # Call-off enrichment — derived from the FK if linked
     call_off_amount = serializers.SerializerMethodField()
     call_off_qty = serializers.SerializerMethodField()
@@ -85,11 +93,14 @@ class SupplierInvoiceSerializer(serializers.ModelSerializer):
             "invoice_number",
             "invoice_date",
             "amount",
+            "vat_amount",
+            "total_amount",
             "description",
             "file",
             "file_url",
             "status",
             "procurement_comments",
+            "supplier_comments",
             "po_reference",
             "call_off_reference",
             "call_off_amount",
@@ -100,8 +111,17 @@ class SupplierInvoiceSerializer(serializers.ModelSerializer):
 
     def get_file_url(self, obj):
         if obj.file:
+            request = self.context.get("request")
+            if request:
+                return request.build_absolute_uri(obj.file.url)
             return obj.file.url
         return None
+
+    def get_total_amount(self, obj):
+        try:
+            return str((obj.amount or 0) + (obj.vat_amount or 0))
+        except Exception:
+            return str(obj.amount or 0)
 
     def get_call_off_amount(self, obj):
         """Return the total value of the linked call-off (price × qty) if FK is present."""
@@ -132,6 +152,7 @@ class SupplierInvoiceCreateSerializer(serializers.ModelSerializer):
             "invoice_number",
             "invoice_date",
             "amount",
+            "vat_amount",
             "description",
             "file",
             "po_reference",
@@ -142,6 +163,11 @@ class SupplierInvoiceCreateSerializer(serializers.ModelSerializer):
     def validate_amount(self, value):
         if value <= 0:
             raise serializers.ValidationError("Amount must be greater than 0.")
+        return value
+
+    def validate_vat_amount(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("VAT amount cannot be negative.")
         return value
 
     def validate(self, data):

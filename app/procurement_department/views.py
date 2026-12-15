@@ -525,15 +525,37 @@ class QuotationViewSet(viewsets.ModelViewSet):
             if quotation.supplier_token
             else portal_link
         )
-        subject = f"Reminder: Request for Quotation {quotation.quote_ref}"
+        requesting_company = (
+            quotation.project.company.company_name
+            if quotation.project and quotation.project.company
+            else (request.user.company.company_name if request.user.company else "Tresta")
+        )
+        requesting_company = str(requesting_company or "Tresta")
+        subject = f"Reminder: Request for Quotation {quotation.quote_ref} from {requesting_company}"
         message = (
             f"Hello,\n\n"
-            f"This is a reminder to submit your pricing for Request for Quotation {quotation.quote_ref}"
+            f"This is a reminder from {requesting_company} to submit your pricing for Request for Quotation {quotation.quote_ref}"
             f" for project {quotation.project.project_name}.\n\n"
-            f"You can submit your quote in the Supplier Portal:\n{portal_link}\n\n"
-            f"Or use your direct quotation link:\n{supplier_link}\n\n"
+            f"Submit your quote using your direct quotation link:\n{supplier_link}\n\n"
+            f"Or sign in to the Supplier Portal:\n{portal_link}\n\n"
             f"Thank you."
         )
+        from django.utils.html import escape
+        html_message = f"""
+        <div style="font-family: Arial, Helvetica, sans-serif; color: #111; max-width: 600px; margin: 0 auto;">
+          <h2 style="color: #1e3a5f;">Reminder: Request for Quotation {escape(quotation.quote_ref)}</h2>
+          <p>Hello,</p>
+          <p><strong>{escape(requesting_company)}</strong> is awaiting your pricing for Request for Quotation <strong>{escape(quotation.quote_ref)}</strong> for project <strong>{escape(quotation.project.project_name)}</strong>.</p>
+          <p style="margin: 24px 0;">
+            <a href="{supplier_link}" style="background-color:#2563eb;color:#ffffff;padding:12px 20px;text-decoration:none;border-radius:6px;display:inline-block;font-weight:bold;">
+              Submit Your Quotation
+            </a>
+          </p>
+          <p>Supplier Portal: <a href="{portal_link}" style="color:#2563eb;">{escape(portal_link)}</a></p>
+          <p style="font-size:12px;color:#555;">Direct quote link: <a href="{supplier_link}" style="color:#2563eb;">{escape(supplier_link)}</a></p>
+          <p>Thank you,<br/>{escape(requesting_company)}</p>
+        </div>
+        """
         try:
             send_mail(
                 subject,
@@ -541,6 +563,7 @@ class QuotationViewSet(viewsets.ModelViewSet):
                 get_default_from_email(),
                 recipients,
                 fail_silently=False,
+                html_message=html_message,
             )
         except Exception as exc:
             return Response(
@@ -589,8 +612,9 @@ class QuotationViewSet(viewsets.ModelViewSet):
         # Generate PDF and send email
         try:
             from .pdf_utils import generate_quotation_pdf
-            from django.core.mail import EmailMessage
+            from django.core.mail import EmailMultiAlternatives
             from django.conf import settings
+            from django.utils.html import escape
             import os
             
             logo_path = None
@@ -607,30 +631,57 @@ class QuotationViewSet(viewsets.ModelViewSet):
                 email_to = quotation.supplier.supplier.user.email
                 
             if email_to:
+                requesting_company = (
+                    quotation.project.company.company_name
+                    if quotation.project and quotation.project.company
+                    else getattr(getattr(self.request, "user", None), "company", None)
+                )
+                if not requesting_company:
+                    requesting_company = "Tresta"
+                requesting_company = str(requesting_company)
+
                 frontend_url = get_frontend_url(getattr(self, 'request', None))
                 supplier_link = f"{frontend_url}/supplier-quote/{quotation.supplier_token}"
                 portal_link = f"{frontend_url}/supplier"
                 
-                subject = f"Request for Quotation: {quotation.quote_ref}"
+                subject = f"Request for Quotation {quotation.quote_ref} from {requesting_company}"
                 message = (
                     f"Hello,\n\n"
-                    f"Please find attached our Request for Quotation ({quotation.quote_ref}).\n"
-                    f"You can view, submit your pricing, and upload your quote PDF directly in your Supplier Portal:\n"
-                    f"{portal_link}\n\n"
-                    f"Or by clicking your direct quote link:\n"
+                    f"{requesting_company} has sent you a Request for Quotation ({quotation.quote_ref}) for project {quotation.project.project_name if quotation.project else ''}.\n"
+                    f"Please find the RFQ PDF attached.\n\n"
+                    f"Submit your pricing directly using your secure quote link:\n"
                     f"{supplier_link}\n\n"
-                    f"Thank you."
+                    f"Or sign in to your Supplier Portal:\n"
+                    f"{portal_link}\n\n"
+                    f"Thank you.\n"
+                    f"{requesting_company}"
                 )
+                html_message = f"""
+                <div style="font-family: Arial, Helvetica, sans-serif; color: #111; max-width: 600px; margin: 0 auto;">
+                  <h2 style="color: #1e3a5f;">Request for Quotation {escape(quotation.quote_ref)}</h2>
+                  <p>Hello,</p>
+                  <p><strong>{escape(requesting_company)}</strong> has sent you a Request for Quotation for project <strong>{escape(quotation.project.project_name if quotation.project else '')}</strong>. Please find the RFQ PDF attached.</p>
+                  <p style="margin: 24px 0;">
+                    <a href="{supplier_link}" style="background-color:#2563eb;color:#ffffff;padding:12px 20px;text-decoration:none;border-radius:6px;display:inline-block;font-weight:bold;">
+                      Submit Your Quotation
+                    </a>
+                  </p>
+                  <p>Or open your Supplier Portal: <a href="{portal_link}" style="color:#2563eb;">{escape(portal_link)}</a></p>
+                  <p style="font-size:12px;color:#555;">Direct quote link: <a href="{supplier_link}" style="color:#2563eb;">{escape(supplier_link)}</a></p>
+                  <p>Thank you,<br/>{escape(requesting_company)}</p>
+                </div>
+                """
                 
                 recipients = [e.strip() for e in email_to.split(",") if e.strip()]
                 if recipients:
-                    email = EmailMessage(
+                    email = EmailMultiAlternatives(
                         subject,
                         message,
                         get_default_from_email(),
                         recipients
                     )
                     email.attach(f"Quotation_{quotation.quote_ref}.pdf", pdf_bytes, "application/pdf")
+                    email.attach_alternative(html_message, "text/html")
                     email.send(fail_silently=True)
                 
         except Exception as e:
@@ -749,18 +800,41 @@ class QuotationViewSet(viewsets.ModelViewSet):
             frontend_url = get_frontend_url(request)
             supplier_link = f"{frontend_url}/supplier-quote/{quotation.supplier_token}"
             portal_link = f"{frontend_url}/supplier"
-            
-            subject = f"Re-quote Requested: {quotation.quote_ref}"
+            requesting_company = (
+                quotation.project.company.company_name
+                if quotation.project and quotation.project.company
+                else (request.user.company.company_name if request.user.company else "Tresta")
+            )
+            requesting_company = str(requesting_company or "Tresta")
+            subject = f"Re-quote Requested: {quotation.quote_ref} from {requesting_company}"
             message = (
                 f"Hello,\n\n"
-                f"We have requested a re-quote for {quotation.quote_ref}.\n\n"
+                f"{requesting_company} has requested a re-quote for {quotation.quote_ref}.\n\n"
                 f"Procurement feedback:\n{comments}\n\n"
-                f"Please submit your revised pricing in your Supplier Portal:\n"
-                f"{portal_link}\n\n"
-                f"Or by clicking your direct quote link below:\n"
+                f"Please submit your revised pricing using your direct quote link:\n"
                 f"{supplier_link}\n\n"
+                f"Or sign in to your Supplier Portal:\n"
+                f"{portal_link}\n\n"
                 f"Thank you."
             )
+            from django.utils.html import escape
+            html_message = f"""
+            <div style="font-family: Arial, Helvetica, sans-serif; color: #111; max-width: 600px; margin: 0 auto;">
+              <h2 style="color: #1e3a5f;">Re-quote Requested: {escape(quotation.quote_ref)}</h2>
+              <p>Hello,</p>
+              <p><strong>{escape(requesting_company)}</strong> has requested a re-quote for <strong>{escape(quotation.quote_ref)}</strong>.</p>
+              <p><strong>Procurement feedback:</strong></p>
+              <div style="background:#f5f5f5;border-left:4px solid #f59e0b;padding:12px;white-space:pre-wrap;">{escape(str(comments or ''))}</div>
+              <p style="margin: 24px 0;">
+                <a href="{supplier_link}" style="background-color:#2563eb;color:#ffffff;padding:12px 20px;text-decoration:none;border-radius:6px;display:inline-block;font-weight:bold;">
+                  Submit Revised Quotation
+                </a>
+              </p>
+              <p>Supplier Portal: <a href="{portal_link}" style="color:#2563eb;">{escape(portal_link)}</a></p>
+              <p style="font-size:12px;color:#555;">Direct quote link: <a href="{supplier_link}" style="color:#2563eb;">{escape(supplier_link)}</a></p>
+              <p>Thank you,<br/>{escape(requesting_company)}</p>
+            </div>
+            """
             
             send_mail(
                 subject,
@@ -768,6 +842,7 @@ class QuotationViewSet(viewsets.ModelViewSet):
                 get_default_from_email(),
                 [email_to],
                 fail_silently=True,
+                html_message=html_message,
             )
 
         serializer = self.get_serializer(quotation)
@@ -855,59 +930,21 @@ class SupplierQuotationView(APIView):
     @extend_schema(responses={200: dict})
     def get(self, request, token):
         quotation = get_object_or_404(Quotation, supplier_token=token)
-        serializer = QuotationSerializer(quotation)
+        serializer = QuotationSerializer(quotation, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     @extend_schema(request=dict, responses={200: dict})
     def patch(self, request, token):
+        from .quote_response import apply_supplier_quote_response
         quotation = get_object_or_404(Quotation, supplier_token=token)
-        
-        # Handle file upload if present
-        if 'supplier_quote_pdf' in request.FILES:
-            quotation.supplier_quote_pdf = request.FILES['supplier_quote_pdf']
-            quotation.save(update_fields=['supplier_quote_pdf'])
 
-        # Handle line items pricing update
-        # If line_items are passed as a JSON string within form-data
-        line_items_data = request.data.get('line_items')
-        if line_items_data:
-            if isinstance(line_items_data, str):
-                try:
-                    line_items_data = json.loads(line_items_data)
-                except json.JSONDecodeError:
-                    return Response({"error": "Invalid line_items JSON"}, status=status.HTTP_400_BAD_REQUEST)
-            
-            if isinstance(line_items_data, list):
-                for item_data in line_items_data:
-                    item_id = item_data.get('id')
-                    supplier_price = item_data.get('supplier_price')
-                    
-                    if item_id is not None and supplier_price is not None:
-                        try:
-                            line_item = quotation.line_items.get(id=item_id)
-                            line_item.supplier_price = supplier_price
-                            line_item.save(update_fields=['supplier_price'])
-                        except Exception:
-                            pass # Skip invalid IDs
-        
-        # Recalculate quote_total from line items (supplier_price takes precedence over each)
-        import decimal
-        total = decimal.Decimal('0.0')
-        has_supplier_price = False
-        for item in quotation.line_items.all():
-            if item.supplier_price is not None:
-                has_supplier_price = True
-            price = item.supplier_price if item.supplier_price is not None else item.each
-            discount = item.discount or decimal.Decimal('0.0')
-            qty = item.qty or decimal.Decimal('1.0')
-            line_total = float(qty) * float(price) * (1.0 - (float(discount) / 100.0))
-            total += decimal.Decimal(str(round(line_total, 2)))
+        try:
+            apply_supplier_quote_response(quotation, request)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        if has_supplier_price:
-            quotation.quote_total = total
-            quotation.save(update_fields=['quote_total'])
-
-        serializer = QuotationSerializer(quotation)
+        quotation.refresh_from_db()
+        serializer = QuotationSerializer(quotation, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 class CallOffListViewSet(viewsets.GenericViewSet, viewsets.mixins.ListModelMixin, viewsets.mixins.UpdateModelMixin):

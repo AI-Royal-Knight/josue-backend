@@ -43,6 +43,7 @@ class ProcurementSupplierInvoiceSerializer(serializers.ModelSerializer):
     supplier_name = serializers.CharField(source='company_supplier.supplier.company_name', read_only=True)
     supplier_email = serializers.CharField(source='company_supplier.supplier.user.email', read_only=True)
     file_url = serializers.SerializerMethodField()
+    total_amount = serializers.SerializerMethodField()
     call_off_amount = serializers.SerializerMethodField()
     call_off_qty = serializers.SerializerMethodField()
 
@@ -50,13 +51,19 @@ class ProcurementSupplierInvoiceSerializer(serializers.ModelSerializer):
         from app.supplier.models import SupplierInvoice
         model = SupplierInvoice
         fields = (
-            'id', 'invoice_number', 'invoice_date', 'amount', 'description',
-            'file', 'file_url', 'status', 'procurement_comments',
+            'id', 'invoice_number', 'invoice_date', 'amount', 'vat_amount', 'total_amount',
+            'description', 'file', 'file_url', 'status', 'procurement_comments', 'supplier_comments',
             'supplier_name', 'supplier_email', 'created_at', 'processed_at',
             # PO / Call-off linkage fields
             'po_reference', 'call_off_reference', 'call_off_amount', 'call_off_qty',
         )
         read_only_fields = ('id', 'invoice_number', 'invoice_date', 'amount', 'description', 'file', 'created_at')
+
+    def get_total_amount(self, obj):
+        try:
+            return str((obj.amount or 0) + (obj.vat_amount or 0))
+        except Exception:
+            return str(obj.amount or 0)
 
     def get_file_url(self, obj):
         if obj.file:
@@ -85,9 +92,22 @@ class InviteSupplierSerializer(serializers.Serializer):
     company_name = serializers.CharField(max_length=255)
 
 class QuotationLineItemSerializer(serializers.ModelSerializer):
+    supplier_attachment_url = serializers.SerializerMethodField()
+
     class Meta:
         model = QuotationLineItem
-        fields = ('id', 'description', 'qty', 'discount', 'per', 'each', 'comments', 'supplier_price')
+        fields = (
+            'id', 'description', 'qty', 'discount', 'per', 'each', 'comments',
+            'supplier_price', 'supplier_comment', 'supplier_attachment', 'supplier_attachment_url',
+        )
+
+    def get_supplier_attachment_url(self, obj):
+        if obj.supplier_attachment:
+            request = self.context.get('request')
+            if request:
+                return request.build_absolute_uri(obj.supplier_attachment.url)
+            return obj.supplier_attachment.url
+        return None
 
 class QuotationHistorySerializer(serializers.ModelSerializer):
     class Meta:
@@ -165,6 +185,12 @@ class QuotationSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         ret = super().to_representation(instance)
+        # Currency and requesting company help the supplier UI render the right symbol/header
+        ret['project_currency'] = getattr(instance.project, 'currency', None) or 'GBP'
+        try:
+            ret['requesting_company_name'] = instance.project.company.company_name
+        except Exception:
+            ret['requesting_company_name'] = ''
         # Fallback to the supplier's registered account email if none was provided
         if not ret.get('supplier_email') and instance.supplier and instance.supplier.supplier:
             try:

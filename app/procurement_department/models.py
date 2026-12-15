@@ -112,6 +112,8 @@ class QuotationLineItem(BaseModel):
     each = models.DecimalField(max_digits=15, decimal_places=2, default=0)
     comments = models.TextField(blank=True, null=True)
     supplier_price = models.DecimalField(max_digits=15, decimal_places=2, null=True, blank=True)
+    supplier_comment = models.TextField(blank=True, default="")
+    supplier_attachment = models.FileField(upload_to="supplier_quote_items/", null=True, blank=True)
     
     # Call Off List specific fields
     management_approved = models.BooleanField(default=False)

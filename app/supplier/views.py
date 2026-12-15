@@ -13,6 +13,7 @@ from .serializers import (
     SupplierInvitationDetailSerializer,
     SupplierInvitationAcceptSerializer,
     SupplierCompanyRelationshipSerializer,
+    SupplierCompanyUpdateSerializer,
     SupplierInvoiceSerializer,
     SupplierInvoiceCreateSerializer,
 )
@@ -132,6 +133,10 @@ class SupplierInvitationAcceptView(APIView):
         cs.supplier = supplier_profile
         cs.status = CompanySupplier.Status.ACTIVE
         cs.accepted_at = timezone.now()
+        if serializer.validated_data.get("eom_payment_terms") is not None:
+            cs.eom_payment_terms = serializer.validated_data["eom_payment_terms"]
+        if serializer.validated_data.get("credit_limit") is not None:
+            cs.credit_limit = serializer.validated_data["credit_limit"]
         cs.save()
 
         # Update Invitation
@@ -277,6 +282,33 @@ class SupplierCompanyListView(APIView):
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 
+class SupplierCompanyDetailView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsSupplier]
+
+    @extend_schema(request=SupplierCompanyUpdateSerializer, responses={200: SupplierCompanyRelationshipSerializer})
+    def patch(self, request, pk):
+        try:
+            relationship = CompanySupplier.objects.select_related("company", "supplier").get(
+                pk=pk, supplier__user=request.user
+            )
+        except CompanySupplier.DoesNotExist:
+            return Response({"detail": "Company relationship not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        serializer = SupplierCompanyUpdateSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        if "eom_payment_terms" in serializer.validated_data:
+            relationship.eom_payment_terms = serializer.validated_data["eom_payment_terms"]
+        if "credit_limit" in serializer.validated_data:
+            relationship.credit_limit = serializer.validated_data["credit_limit"]
+        relationship.save(update_fields=["eom_payment_terms", "credit_limit"])
+        return Response(
+            SupplierCompanyRelationshipSerializer(relationship).data,
+            status=status.HTTP_200_OK,
+        )
+
+
 class SupplierInvoiceListView(APIView):
     permission_classes = [IsActiveSupplierForCompany]
 
@@ -289,7 +321,7 @@ class SupplierInvoiceListView(APIView):
             company_supplier=request.active_company_supplier
         ).order_by("-created_at")
 
-        serializer = SupplierInvoiceSerializer(invoices, many=True)
+        serializer = SupplierInvoiceSerializer(invoices, many=True, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     @extend_schema(request=SupplierInvoiceCreateSerializer, responses={201: SupplierInvoiceSerializer})
@@ -305,7 +337,7 @@ class SupplierInvoiceListView(APIView):
             status=SupplierInvoice.Status.SUBMITTED
         )
 
-        output_serializer = SupplierInvoiceSerializer(invoice)
+        output_serializer = SupplierInvoiceSerializer(invoice, context={"request": request})
         return Response(output_serializer.data, status=status.HTTP_201_CREATED)
 
 
@@ -328,7 +360,27 @@ class SupplierInvoiceDetailView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        serializer = SupplierInvoiceSerializer(invoice)
+        serializer = SupplierInvoiceSerializer(invoice, context={"request": request})
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(request=dict, responses={200: SupplierInvoiceSerializer})
+    def patch(self, request, pk):
+        try:
+            invoice = SupplierInvoice.objects.select_related(
+                "company", "company_supplier", "company_supplier__supplier", "company_supplier__supplier__user"
+            ).get(
+                id=pk,
+                company=request.active_company,
+                company_supplier=request.active_company_supplier
+            )
+        except SupplierInvoice.DoesNotExist:
+            return Response({"detail": "Invoice not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if "supplier_comments" in request.data:
+            invoice.supplier_comments = request.data.get("supplier_comments") or ""
+            invoice.save(update_fields=["supplier_comments"])
+
+        serializer = SupplierInvoiceSerializer(invoice, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 
@@ -384,9 +436,8 @@ class SupplierQuotationDetailView(APIView):
     def patch(self, request, pk):
         from app.procurement_department.models import Quotation
         from app.procurement_department.serializers import QuotationSerializer
+        from app.procurement_department.quote_response import apply_supplier_quote_response
         from django.db.models import Q
-        import json
-        import decimal
 
         try:
             quotation = Quotation.objects.get(
@@ -398,46 +449,12 @@ class SupplierQuotationDetailView(APIView):
         except Quotation.DoesNotExist:
             return Response({"detail": "Quotation not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        if 'supplier_quote_pdf' in request.FILES:
-            quotation.supplier_quote_pdf = request.FILES['supplier_quote_pdf']
-            quotation.save(update_fields=['supplier_quote_pdf'])
+        try:
+            apply_supplier_quote_response(quotation, request)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        line_items_data = request.data.get('line_items')
-        if line_items_data:
-            if isinstance(line_items_data, str):
-                try:
-                    line_items_data = json.loads(line_items_data)
-                except json.JSONDecodeError:
-                    return Response({"error": "Invalid line_items JSON"}, status=status.HTTP_400_BAD_REQUEST)
-
-            if isinstance(line_items_data, list):
-                for item_data in line_items_data:
-                    item_id = item_data.get('id')
-                    supplier_price = item_data.get('supplier_price')
-                    if item_id is not None and supplier_price is not None:
-                        try:
-                            line_item = quotation.line_items.get(id=item_id)
-                            line_item.supplier_price = supplier_price
-                            line_item.save(update_fields=['supplier_price'])
-                        except Exception:
-                            pass
-
-        # Recalculate quote_total from line items
-        total = decimal.Decimal('0.0')
-        has_supplier_price = False
-        for item in quotation.line_items.all():
-            if item.supplier_price is not None:
-                has_supplier_price = True
-            price = item.supplier_price if item.supplier_price is not None else item.each
-            discount = item.discount or decimal.Decimal('0.0')
-            qty = item.qty or decimal.Decimal('1.0')
-            line_total = float(qty) * float(price) * (1.0 - (float(discount) / 100.0))
-            total += decimal.Decimal(str(round(line_total, 2)))
-
-        if has_supplier_price:
-            quotation.quote_total = total
-            quotation.save(update_fields=['quote_total'])
-
+        quotation.refresh_from_db()
         serializer = QuotationSerializer(quotation, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 

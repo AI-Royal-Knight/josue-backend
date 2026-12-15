@@ -78,6 +78,7 @@ class SupplierInvoice(BaseModel):
     invoice_number = models.CharField(max_length=100)
     invoice_date = models.DateField()
     amount = models.DecimalField(max_digits=15, decimal_places=2)
+    vat_amount = models.DecimalField(max_digits=15, decimal_places=2, default=0)
     description = models.TextField(blank=True, default="")
     file = models.FileField(upload_to="supplier_invoices/", null=True, blank=True)
     status = models.CharField(
@@ -109,6 +110,7 @@ class SupplierInvoice(BaseModel):
     )
 
     procurement_comments = models.TextField(blank=True, default="")
+    supplier_comments = models.TextField(blank=True, default="")
     processed_by = models.ForeignKey(
         'account.UserAccount',
         on_delete=models.SET_NULL,
