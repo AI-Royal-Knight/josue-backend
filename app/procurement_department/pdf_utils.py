@@ -15,23 +15,81 @@ from datetime import date
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _safe_logo_path(logo_path: str | None) -> str | None:
-    """
-    ReportLab/xhtml2pdf cannot render SVG (and some newer raster formats).
-    Fall back to the bundled Tresta logo instead of failing PO generation.
-    """
+    """Return the logo path if it exists, else None."""
+    if not logo_path or not os.path.exists(logo_path):
+        return None
+    return logo_path
+
+
+def _tresta_fallback_logo_path() -> str | None:
+    fallback = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "core",
+        "images",
+        "LOGO Gotham font.png",
+    )
+    return fallback if os.path.exists(fallback) else None
+
+
+def _logo_flowable(logo_path: str | None, width_mm: float = 50, height_mm: float = 20, align: str = "LEFT"):
+    """Build a ReportLab flowable for the company logo, supporting SVG and WEBP."""
     if not logo_path or not os.path.exists(logo_path):
         return None
 
-    if str(logo_path).lower().endswith((".svg", ".webp")):
-        fallback = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-            "core",
-            "images",
-            "LOGO Gotham font.png",
-        )
-        return fallback if os.path.exists(fallback) else None
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Image as RLImage
+    import tempfile
+    import hashlib
 
-    return logo_path
+    lower_path = str(logo_path).lower()
+
+    if lower_path.endswith(".svg"):
+        try:
+            from svglib.svglib import svg2rlg
+            drawing = svg2rlg(logo_path)
+            if drawing is not None and drawing.width and drawing.height:
+                target_w = width_mm * mm
+                target_h = height_mm * mm
+                scale = min(target_w / drawing.width, target_h / drawing.height)
+                drawing.scale(scale, scale)
+                drawing.width = drawing.width * scale
+                drawing.height = drawing.height * scale
+                drawing.hAlign = align
+                return drawing
+        except Exception:
+            pass
+        logo_path = _tresta_fallback_logo_path()
+        if not logo_path:
+            return None
+
+    if str(logo_path).lower().endswith(".webp"):
+        try:
+            from PIL import Image
+            with open(logo_path, "rb") as fh:
+                digest = hashlib.md5(fh.read()).hexdigest()[:12]
+            png_path = os.path.join(tempfile.gettempdir(), f"tresta_logo_{digest}.png")
+            if not os.path.exists(png_path) or os.path.getsize(png_path) == 0:
+                Image.open(logo_path).save(png_path, format="PNG")
+            logo_path = png_path
+        except Exception:
+            logo_path = _tresta_fallback_logo_path()
+            if not logo_path:
+                return None
+
+    try:
+        img = RLImage(logo_path, width=width_mm * mm, height=height_mm * mm, kind="proportional")
+        img.hAlign = align
+        return img
+    except Exception:
+        fallback = _tresta_fallback_logo_path()
+        if fallback and fallback != logo_path:
+            try:
+                img = RLImage(fallback, width=width_mm * mm, height=height_mm * mm, kind="proportional")
+                img.hAlign = align
+                return img
+            except Exception:
+                return None
+        return None
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -260,9 +318,15 @@ def generate_branded_po_pdf(parsed: dict, logo_path: str | None = None) -> bytes
     logo_cell = ""
     if logo_path and os.path.exists(logo_path):
         try:
-            logo_img = Image(logo_path, width=50*mm, height=20*mm, kind="proportional")
-            logo_img.hAlign = 'LEFT'
-            logo_cell = logo_img
+            logo_img = _logo_flowable(logo_path, 50, 20, "LEFT")
+            if logo_img is not None:
+                logo_cell = logo_img
+            else:
+                logo_cell = Paragraph(
+                    "<font color='#1e3a5f'><b>TRESTA</b></font>",
+                    ParagraphStyle("logo", fontSize=18, fontName="Helvetica-Bold",
+                                    textColor=brand_color)
+                )
         except Exception:
             logo_cell = Paragraph(
                 "<font color='#1e3a5f'><b>TRESTA</b></font>",
@@ -440,12 +504,10 @@ def generate_quotation_pdf(quotation, logo_path=None, document_title="REQUEST FO
     # Logo
     if logo_path and os.path.exists(logo_path):
         try:
-            logo = RLImage(logo_path)
-            logo.drawWidth = 50*mm
-            logo.drawHeight = 20*mm
-            logo.hAlign = 'LEFT'
-            elements.append(logo)
-            elements.append(Spacer(1, 10*mm))
+            logo = _logo_flowable(logo_path, 50, 20, "LEFT")
+            if logo is not None:
+                elements.append(logo)
+                elements.append(Spacer(1, 10*mm))
         except Exception:
             pass
 
@@ -584,10 +646,10 @@ def generate_branded_call_off_pdf(call_off_obj, logo_path=None) -> bytes:
     # Logo
     if logo_path and os.path.exists(logo_path):
         try:
-            img = RLImage(logo_path, width=40*mm, height=40*mm, kind='proportional')
-            img.hAlign = 'CENTER'
-            elements.append(img)
-            elements.append(Spacer(1, 10*mm))
+            img = _logo_flowable(logo_path, 40, 40, "CENTER")
+            if img is not None:
+                elements.append(img)
+                elements.append(Spacer(1, 10*mm))
         except Exception:
             pass
 
@@ -711,10 +773,10 @@ def generate_combined_call_off_pdf(call_offs, logo_path=None):
     # Logo
     if logo_path and os.path.exists(logo_path):
         try:
-            img = RLImage(logo_path, width=40*mm, height=40*mm, kind='proportional')
-            img.hAlign = 'CENTER'
-            elements.append(img)
-            elements.append(Spacer(1, 10*mm))
+            img = _logo_flowable(logo_path, 40, 40, "CENTER")
+            if img is not None:
+                elements.append(img)
+                elements.append(Spacer(1, 10*mm))
         except Exception:
             pass
 
