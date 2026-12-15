@@ -389,7 +389,7 @@ def generate_branded_po_pdf(parsed: dict, logo_path: str | None = None) -> bytes
     doc.build(story)
     return buffer.getvalue()
 
-def generate_quotation_pdf(quotation, logo_path=None) -> bytes:
+def generate_quotation_pdf(quotation, logo_path=None, document_title="REQUEST FOR QUOTATION", comments=None) -> bytes:
     """
     Generates a PDF for a given Quotation instance and returns it as bytes.
     """
@@ -450,7 +450,7 @@ def generate_quotation_pdf(quotation, logo_path=None) -> bytes:
             pass
 
     # Title
-    elements.append(Paragraph("REQUEST FOR QUOTATION", title_style))
+    elements.append(Paragraph(document_title, title_style))
     
     project_name = quotation.project.project_name if quotation.project else "N/A"
     company_name = (
@@ -476,18 +476,28 @@ def generate_quotation_pdf(quotation, logo_path=None) -> bytes:
     elements.append(Spacer(1, 10*mm))
 
     # Line Items Table
-    table_data = [["No.", "Description", "Quantity", "Per"]]
+    table_data = [["No.", "Description", "Quantity", "Per", "Rate", "Total"]]
     line_items = quotation.line_items.all()
+    grand_total = 0.0
+    currency = getattr(quotation.project, "currency", None) or "GBP"
+    currency_symbol = {"USD": "$", "EUR": "€", "GBP": "£"}.get(currency, "£")
     
     for idx, item in enumerate(line_items, start=1):
+        qty = float(item.qty or 0)
+        rate = float(item.supplier_price if item.supplier_price is not None else item.each or 0)
+        discount = float(item.discount or 0)
+        line_total = round(qty * rate * (1.0 - discount / 100.0), 2)
+        grand_total += line_total
         table_data.append([
             str(idx),
             Paragraph(item.description or "", normal_style),
             str(item.qty),
-            str(item.per or "Each")
+            str(item.per or "Each"),
+            f"{currency_symbol}{rate:,.2f}",
+            f"{currency_symbol}{line_total:,.2f}",
         ])
 
-    items_table = Table(table_data, colWidths=[15*mm, 105*mm, 30*mm, 30*mm])
+    items_table = Table(table_data, colWidths=[12*mm, 80*mm, 20*mm, 20*mm, 20*mm, 28*mm])
     items_table.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
         ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
@@ -500,6 +510,7 @@ def generate_quotation_pdf(quotation, logo_path=None) -> bytes:
         ('ALIGN', (0, 1), (0, -1), 'CENTER'),
         ('ALIGN', (1, 1), (1, -1), 'LEFT'),
         ('ALIGN', (2, 1), (3, -1), 'CENTER'),
+        ('ALIGN', (4, 1), (5, -1), 'RIGHT'),
         
         ('FONTNAME', (0, 1), (-1, -1), 'Helvetica'),
         ('FONTSIZE', (0, 1), (-1, -1), 9),
@@ -509,9 +520,20 @@ def generate_quotation_pdf(quotation, logo_path=None) -> bytes:
     ]))
     
     elements.append(items_table)
-    elements.append(Spacer(1, 15*mm))
+    elements.append(Spacer(1, 5*mm))
+    elements.append(Paragraph(f"<b>Total:</b> {currency_symbol}{grand_total:,.2f}", meta_style))
+    elements.append(Spacer(1, 8*mm))
+
+    if comments:
+        from xml.sax.saxutils import escape as xml_escape
+        elements.append(Paragraph(f"<b>Comments:</b> {xml_escape(str(comments))}", meta_style))
+        elements.append(Spacer(1, 5*mm))
     
-    footer_text = "Please submit your pricing via the unique link provided in the email."
+    footer_text = (
+        "This Purchase Order is issued against the approved quotation."
+        if document_title == "PURCHASE ORDER"
+        else "Please submit your pricing via the unique link provided in the email."
+    )
     elements.append(Paragraph(footer_text, meta_style))
 
     doc.build(elements)
@@ -635,6 +657,10 @@ def generate_branded_call_off_pdf(call_off_obj, logo_path=None) -> bytes:
         alignment=TA_RIGHT,
         fontSize=12
     )))
+    if getattr(call_off_obj, 'comments', ''):
+        from xml.sax.saxutils import escape as xml_escape
+        elements.append(Spacer(1, 8*mm))
+        elements.append(Paragraph(f"<b>Comments:</b> {xml_escape(str(call_off_obj.comments))}", normal_style))
 
     doc.build(elements)
     pdf_bytes = buffer.getvalue()
@@ -724,7 +750,7 @@ def generate_combined_call_off_pdf(call_offs, logo_path=None):
 
     # Items Table
     table_data = [
-        ["Call Off Ref", "Item Description", "Qty", "Price", "Total"]
+        ["Call Off Ref", "Item Description", "Qty", "Price", "Total", "Comments"]
     ]
     
     grand_total = 0
@@ -736,10 +762,11 @@ def generate_combined_call_off_pdf(call_offs, logo_path=None):
             Paragraph(co.line_item.description, normal_style),
             str(co.qty),
             f"£{co.price}",
-            f"£{total}"
+            f"£{total}",
+            Paragraph(str(getattr(co, 'comments', '') or '-'), normal_style),
         ])
 
-    items_table = Table(table_data, colWidths=[30*mm, 70*mm, 20*mm, 25*mm, 25*mm])
+    items_table = Table(table_data, colWidths=[26*mm, 58*mm, 16*mm, 22*mm, 22*mm, 36*mm])
     items_table.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#2C3E50")),
         ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),

@@ -114,6 +114,7 @@ class QuotationLineItem(BaseModel):
     supplier_price = models.DecimalField(max_digits=15, decimal_places=2, null=True, blank=True)
     supplier_comment = models.TextField(blank=True, default="")
     supplier_attachment = models.FileField(upload_to="supplier_quote_items/", null=True, blank=True)
+    procurement_attachment = models.FileField(upload_to="procurement_quote_items/", null=True, blank=True)
     
     # Call Off List specific fields
     management_approved = models.BooleanField(default=False)
@@ -149,6 +150,7 @@ class OrderLineCallOff(BaseModel):
     qty = models.DecimalField(max_digits=10, decimal_places=2)
     price = models.DecimalField(max_digits=15, decimal_places=2)
     expected_delivery_date = models.DateField(null=True, blank=True)
+    comments = models.TextField(blank=True, default="")
     called_off_by = models.ForeignKey(UserAccount, related_name="called_off_items", on_delete=models.SET_NULL, null=True)
     approved_by = models.ForeignKey(UserAccount, related_name="approved_call_offs", on_delete=models.SET_NULL, null=True)
 

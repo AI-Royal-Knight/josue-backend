@@ -304,8 +304,21 @@ class ProcurementSupplierInvoiceDetailView(APIView):
 
         new_status = request.data.get("status")
         comments = request.data.get("procurement_comments")
+        previous_status = invoice.status
 
-        if new_status and new_status in SupplierInvoice.Status.values:
+        if new_status:
+            if new_status == SupplierInvoice.Status.PAID:
+                return Response(
+                    {"detail": "Only the finance department can mark an invoice as paid."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if new_status not in [
+                SupplierInvoice.Status.SUBMITTED,
+                SupplierInvoice.Status.PROCESSING,
+                SupplierInvoice.Status.APPROVED,
+                SupplierInvoice.Status.REJECTED,
+            ]:
+                return Response({"detail": "Invalid invoice status."}, status=status.HTTP_400_BAD_REQUEST)
             invoice.status = new_status
         if comments is not None:
             invoice.procurement_comments = comments
@@ -313,6 +326,37 @@ class ProcurementSupplierInvoiceDetailView(APIView):
         invoice.processed_by = request.user
         invoice.processed_at = timezone.now()
         invoice.save()
+
+        # Notify supplier when invoice is approved or rejected
+        if new_status in (SupplierInvoice.Status.APPROVED, SupplierInvoice.Status.REJECTED):
+            try:
+                from django.core.mail import send_mail
+                from django.utils.html import escape
+                supplier_email = None
+                if invoice.company_supplier and invoice.company_supplier.supplier and invoice.company_supplier.supplier.user:
+                    supplier_email = invoice.company_supplier.supplier.user.email
+                if supplier_email:
+                    status_label = "Approved" if new_status == SupplierInvoice.Status.APPROVED else "Rejected"
+                    subject = f"Supplier Invoice {invoice.invoice_number} {status_label}"
+                    comment_text = (comments if comments is not None else invoice.procurement_comments) or ""
+                    message = (
+                        f"Hello,\n\n"
+                        f"Your invoice {invoice.invoice_number} has been {status_label.lower()} by {invoice.company.company_name}.\n"
+                        + (f"Procurement comment: {comment_text}\n" if comment_text else "")
+                        + "\nThank you."
+                    )
+                    html = f"""
+                    <div style="font-family: Arial, Helvetica, sans-serif; color: #111; max-width: 600px; margin: 0 auto;">
+                      <h2 style="color: {'#16a34a' if new_status == SupplierInvoice.Status.APPROVED else '#dc2626'};">Invoice {status_label}</h2>
+                      <p>Hello,</p>
+                      <p>Your invoice <strong>{escape(invoice.invoice_number)}</strong> has been <strong>{status_label.lower()}</strong> by {escape(invoice.company.company_name)}.</p>
+                      {f'<p><strong>Procurement comment:</strong></p><div style="background:#f5f5f5;border-left:4px solid {"#16a34a" if new_status == SupplierInvoice.Status.APPROVED else "#dc2626"};padding:12px;white-space:pre-wrap;">{escape(str(comment_text))}</div>' if comment_text else ''}
+                      <p>Thank you.</p>
+                    </div>
+                    """
+                    send_mail(subject, message, get_default_from_email(), [supplier_email], fail_silently=True, html_message=html)
+            except Exception as e:
+                print(f"Error sending supplier invoice status email: {e}")
 
         return Response(ProcurementSupplierInvoiceSerializer(invoice, context={'request': request}).data, status=status.HTTP_200_OK)
 
@@ -391,12 +435,13 @@ class QuotationViewSet(viewsets.ModelViewSet):
 
         return qs.order_by("-created_at")
 
-    def _send_po_email(self, quotation, request):
+    def _send_po_email(self, quotation, request, additional_emails=None, comments=None):
         """Generate and email the Purchase Order PDF to the quotation supplier."""
         try:
             from .pdf_utils import generate_quotation_pdf
-            from django.core.mail import EmailMessage
+            from django.core.mail import EmailMultiAlternatives
             from core.utils import get_frontend_url, get_default_from_email
+            from django.utils.html import escape
             import os
 
             logo_path = None
@@ -417,32 +462,63 @@ class QuotationViewSet(viewsets.ModelViewSet):
                 if os.path.exists(candidate):
                     logo_path = candidate
 
-            pdf_bytes = generate_quotation_pdf(quotation, logo_path=logo_path)
+            pdf_bytes = generate_quotation_pdf(
+                quotation,
+                logo_path=logo_path,
+                document_title="PURCHASE ORDER",
+                comments=comments,
+            )
 
             email_to = quotation.supplier_email
             if not email_to and quotation.supplier and quotation.supplier.supplier:
                 email_to = quotation.supplier.supplier.user.email
 
             recipients = [e.strip() for e in (email_to or "").split(",") if e.strip()]
+            if additional_emails:
+                if isinstance(additional_emails, str):
+                    extras = [e.strip() for e in additional_emails.split(",") if e.strip()]
+                else:
+                    extras = [str(e).strip() for e in additional_emails if str(e).strip()]
+                for e in extras:
+                    if e not in recipients:
+                        recipients.append(e)
+
             if recipients:
                 frontend_url = get_frontend_url(request)
                 portal_link = f"{frontend_url}/supplier"
-                subject = f"Purchase Order Created: {quotation.quote_ref}"
+                requesting_company = (
+                    quotation.project.company.company_name
+                    if quotation.project and quotation.project.company
+                    else (company.company_name if company else "Tresta")
+                )
+                subject = f"Purchase Order {quotation.quote_ref} from {requesting_company}"
                 message = (
                     f"Hello,\n\n"
-                    f"Your quotation has been approved and a Purchase Order ({quotation.quote_ref}) has been created.\n"
+                    f"Please find attached Purchase Order ({quotation.quote_ref}) from {requesting_company}.\n"
                     f"Please find the PO attached.\n\n"
+                    f"Comments: {comments or '—'}\n\n"
                     f"You can view your POs and submit Call Offs or Invoices via your Supplier Portal:\n"
                     f"{portal_link}\n\n"
                     f"Thank you."
                 )
-                email = EmailMessage(
+                html_message = f"""
+                <div style="font-family: Arial, Helvetica, sans-serif; color: #111; max-width: 600px; margin: 0 auto;">
+                  <h2 style="color: #1e3a5f;">Purchase Order {escape(quotation.quote_ref)}</h2>
+                  <p>Hello,</p>
+                  <p><strong>{escape(str(requesting_company))}</strong> has issued Purchase Order <strong>{escape(quotation.quote_ref)}</strong>. Please find the Purchase Order PDF attached.</p>
+                  {f'<p><strong>Comments:</strong></p><div style="background:#f5f5f5;border-left:4px solid #2563eb;padding:12px;white-space:pre-wrap;">{escape(str(comments))}</div>' if comments else ''}
+                  <p>You can view your POs and submit Call Offs or Invoices via your <a href="{portal_link}" style="color:#2563eb;">Supplier Portal</a>.</p>
+                  <p>Thank you,<br/>{escape(str(requesting_company))}</p>
+                </div>
+                """
+                email = EmailMultiAlternatives(
                     subject,
                     message,
                     get_default_from_email(),
                     recipients,
                 )
                 email.attach(f"PurchaseOrder_{quotation.quote_ref}.pdf", pdf_bytes, "application/pdf")
+                email.attach_alternative(html_message, "text/html")
                 email.send(fail_silently=True)
         except Exception as e:
             print(f"Error sending PO email: {e}")
@@ -452,6 +528,15 @@ class QuotationViewSet(viewsets.ModelViewSet):
         quotation = self.get_object()
         if quotation.status == Quotation.Status.APPROVED:
             return Response({"detail": "Quotation is already approved."}, status=status.HTTP_400_BAD_REQUEST)
+
+        has_supplier_response = bool(quotation.supplier_quote_pdf) or any(
+            item.supplier_price is not None for item in quotation.line_items.all()
+        )
+        if not has_supplier_response:
+            return Response(
+                {"detail": "Cannot approve a quotation without a supplier response."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # Recalculate quote_total from line items (supplier_price takes precedence over each)
         import decimal
@@ -463,15 +548,48 @@ class QuotationViewSet(viewsets.ModelViewSet):
             line_total = float(qty) * float(price) * (1.0 - (float(discount) / 100.0))
             total += decimal.Decimal(str(round(line_total, 2)))
 
-        from django.utils import timezone
         quotation.quote_total = total
         quotation.status = Quotation.Status.APPROVED
         quotation.fully_approved = True
-        quotation.po_created = True
-        quotation.date_po_created = timezone.now().date()
-        quotation.save(update_fields=['status', 'quote_total', 'fully_approved', 'po_created', 'date_po_created'])
+        quotation.save(update_fields=['status', 'quote_total', 'fully_approved'])
 
-        self._send_po_email(quotation, request)
+        # Notify the supplier that their quotation has been approved (no PO yet).
+        try:
+            from django.core.mail import send_mail
+            from django.utils.html import escape
+            from core.utils import get_frontend_url, get_default_from_email
+            email_to = quotation.supplier_email
+            if not email_to and quotation.supplier and quotation.supplier.supplier:
+                email_to = quotation.supplier.supplier.user.email
+            recipients = [e.strip() for e in (email_to or "").split(",") if e.strip()]
+            if recipients:
+                requesting_company = (
+                    quotation.project.company.company_name
+                    if quotation.project and quotation.project.company
+                    else (request.user.company.company_name if request.user.company else "Tresta")
+                )
+                requesting_company = str(requesting_company or "Tresta")
+                frontend_url = get_frontend_url(request)
+                portal_link = f"{frontend_url}/supplier"
+                subject = f"Quotation {quotation.quote_ref} Approved"
+                message = (
+                    f"Hello,\n\n"
+                    f"Your quotation {quotation.quote_ref} for project {quotation.project.project_name} "
+                    f"has been approved by {requesting_company}.\n\n"
+                    f"Thank you."
+                )
+                html = f"""
+                <div style="font-family: Arial, Helvetica, sans-serif; color: #111; max-width: 600px; margin: 0 auto;">
+                  <h2 style="color: #1e3a5f;">Quotation Approved</h2>
+                  <p>Hello,</p>
+                  <p>Your quotation <strong>{escape(quotation.quote_ref)}</strong> for project <strong>{escape(quotation.project.project_name if quotation.project else '')}</strong> has been approved by <strong>{escape(requesting_company)}</strong>.</p>
+                  <p>You can view your quotation in the <a href="{portal_link}" style="color:#2563eb;">Supplier Portal</a>.</p>
+                  <p>Thank you,<br/>{escape(requesting_company)}</p>
+                </div>
+                """
+                send_mail(subject, message, get_default_from_email(), recipients, fail_silently=True, html_message=html)
+        except Exception as e:
+            print(f"Error sending quotation approval email: {e}")
 
         serializer = self.get_serializer(quotation)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -494,9 +612,18 @@ class QuotationViewSet(viewsets.ModelViewSet):
         from django.utils import timezone
         quotation.po_created = True
         quotation.date_po_created = timezone.now().date()
-        quotation.save(update_fields=['po_created', 'date_po_created'])
+        comments = request.data.get('comments') or ''
+        additional_emails = request.data.get('additional_emails') or []
+        if comments:
+            quotation.procurement_comments = comments
+        quotation.save(update_fields=['po_created', 'date_po_created', 'procurement_comments'])
 
-        self._send_po_email(quotation, request)
+        self._send_po_email(
+            quotation,
+            request,
+            additional_emails=additional_emails,
+            comments=comments,
+        )
 
         return Response(self.get_serializer(quotation).data, status=status.HTTP_200_OK)
 
@@ -608,6 +735,12 @@ class QuotationViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         quotation = serializer.save(created_by=self.request.user)
+
+        # Manual PO creation (from an uploaded supplier quote) should email the Purchase Order,
+        # not an RFQ request.
+        if getattr(quotation, 'po_created', False):
+            self._send_po_email(quotation, self.request)
+            return
         
         # Generate PDF and send email
         try:
@@ -688,11 +821,48 @@ class QuotationViewSet(viewsets.ModelViewSet):
             print(f"Error sending quotation email: {e}")
 
     def create(self, request, *args, **kwargs):
-        data = request.data.copy()
+        raw_data = request.data
+        if hasattr(raw_data, 'getlist'):
+            # Multipart/urlencoded QueryDict -> plain dict so parsed JSON lists are preserved
+            data = {key: raw_data.get(key) for key in raw_data.keys()}
+        else:
+            data = raw_data.copy()
+        
+        # Support multipart form-data with line_items JSON string
+        if isinstance(data.get('line_items'), str):
+            import json as _json
+            try:
+                data['line_items'] = _json.loads(data.get('line_items'))
+            except Exception:
+                return Response({"error": "Invalid line_items JSON"}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Collect per-line procurement attachment uploads: line_file_<index>
+        line_files = {}
+        for key in request.FILES.keys():
+            if key.startswith('line_file_'):
+                try:
+                    line_files[int(key.replace('line_file_', ''))] = request.FILES[key]
+                except ValueError:
+                    pass
         
         supplier_id = data.get('supplier')
         supplier_name = data.get('supplier_name')
         supplier_email = data.get('supplier_email')
+
+        # If a registered supplier was selected without an explicit email/name,
+        # pull them from their CompanySupplier / SupplierProfile record.
+        if supplier_id and str(supplier_id).lower() not in ("null", "undefined", "unregistered", ""):
+            try:
+                from app.account.models import CompanySupplier
+                cs = CompanySupplier.objects.select_related('supplier__user').get(id=supplier_id)
+                if not supplier_email and cs.supplier and cs.supplier.user:
+                    data['supplier_email'] = cs.supplier.user.email
+                    supplier_email = cs.supplier.user.email
+                if not supplier_name and cs.supplier:
+                    data['supplier_name'] = cs.supplier.company_name
+                    supplier_name = cs.supplier.company_name
+            except Exception:
+                pass
         
         # If supplier is not provided or empty string / null / unregistered
         if not supplier_id or str(supplier_id).lower() in ("null", "undefined", "unregistered", ""):
@@ -750,11 +920,121 @@ class QuotationViewSet(viewsets.ModelViewSet):
                     data['supplier'] = None
 
         # Set modified data for serializer
-        serializer = self.get_serializer(data=data)
+        serializer = self.get_serializer(
+            data=data,
+            context={**self.get_serializer_context(), "line_files": line_files},
+        )
         serializer.is_valid(raise_exception=True)
         self.perform_create(serializer)
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    @action(detail=True, methods=['post'], url_path='send-to-email')
+    def send_to_email(self, request, pk=None):
+        """Create a new quotation request for the same scope sent to another email."""
+        quotation = self.get_object()
+        email = str(request.data.get('email') or '').strip()
+        if not email or '@' not in email:
+            return Response({"error": "A valid email address is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        supplier_name = str(request.data.get('supplier_name') or '').strip()
+        if not supplier_name:
+            supplier_name = email.split('@')[0].replace('.', ' ').replace('_', ' ').replace('-', ' ').title()
+
+        from .models import QuotationLineItem
+        new_quotation = Quotation.objects.create(
+            project=quotation.project,
+            main_folder=quotation.main_folder,
+            sub_folder=quotation.sub_folder,
+            variation_ref=quotation.variation_ref,
+            supplier_name=supplier_name,
+            supplier_email=email,
+            date_of_quote=quotation.date_of_quote,
+            status=Quotation.Status.PENDING,
+            created_by=request.user,
+        )
+        for item in quotation.line_items.all():
+            QuotationLineItem.objects.create(
+                quotation=new_quotation,
+                description=item.description,
+                qty=item.qty,
+                discount=item.discount,
+                per=item.per,
+                each=item.each,
+                comments=item.comments,
+                procurement_attachment=item.procurement_attachment,
+            )
+
+        self._send_rfq_email(new_quotation, request)
+
+        serializer = self.get_serializer(new_quotation)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    def _send_rfq_email(self, quotation, request):
+        try:
+            from .pdf_utils import generate_quotation_pdf
+            from django.core.mail import EmailMultiAlternatives
+            from django.utils.html import escape
+            from core.utils import get_frontend_url, get_default_from_email
+            import os
+
+            sender_company = request.user.company
+            logo_path = None
+            if sender_company and sender_company.company_logo:
+                try:
+                    logo_path = sender_company.company_logo.path
+                except Exception:
+                    pass
+            if not logo_path:
+                base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                candidate = os.path.join(base_dir, "app", "static", "logo.png")
+                if os.path.exists(candidate):
+                    logo_path = candidate
+
+            pdf_bytes = generate_quotation_pdf(quotation, logo_path=logo_path)
+            email_to = quotation.supplier_email
+            if not email_to and quotation.supplier and quotation.supplier.supplier:
+                email_to = quotation.supplier.supplier.user.email
+            recipients = [e.strip() for e in (email_to or "").split(",") if e.strip()]
+            if not recipients:
+                return
+            requesting_company = (
+                quotation.project.company.company_name
+                if quotation.project and quotation.project.company
+                else (request.user.company.company_name if request.user.company else "Tresta")
+            )
+            requesting_company = str(requesting_company or "Tresta")
+            frontend_url = get_frontend_url(request)
+            supplier_link = f"{frontend_url}/supplier-quote/{quotation.supplier_token}"
+            portal_link = f"{frontend_url}/supplier"
+            subject = f"Request for Quotation {quotation.quote_ref} from {requesting_company}"
+            message = (
+                f"Hello,\n\n"
+                f"{requesting_company} has sent you a Request for Quotation ({quotation.quote_ref}) for project {quotation.project.project_name if quotation.project else ''}.\n"
+                f"Please find the RFQ PDF attached.\n\n"
+                f"Submit your pricing directly using your secure quote link:\n{supplier_link}\n\n"
+                f"Or sign in to your Supplier Portal:\n{portal_link}\n\n"
+                f"Thank you.\n{requesting_company}"
+            )
+            html_message = f"""
+            <div style="font-family: Arial, Helvetica, sans-serif; color: #111; max-width: 600px; margin: 0 auto;">
+              <h2 style="color: #1e3a5f;">Request for Quotation {escape(quotation.quote_ref)}</h2>
+              <p>Hello,</p>
+              <p><strong>{escape(requesting_company)}</strong> has sent you a Request for Quotation for project <strong>{escape(quotation.project.project_name if quotation.project else '')}</strong>. Please find the RFQ PDF attached.</p>
+              <p style="margin: 24px 0;">
+                <a href="{supplier_link}" style="background-color:#2563eb;color:#ffffff;padding:12px 20px;text-decoration:none;border-radius:6px;display:inline-block;font-weight:bold;">Submit Your Quotation</a>
+              </p>
+              <p>Or open your Supplier Portal: <a href="{portal_link}" style="color:#2563eb;">{escape(portal_link)}</a></p>
+              <p style="font-size:12px;color:#555;">Direct quote link: <a href="{supplier_link}" style="color:#2563eb;">{escape(supplier_link)}</a></p>
+              <p>Thank you,<br/>{escape(requesting_company)}</p>
+            </div>
+            """
+            email = EmailMultiAlternatives(subject, message, get_default_from_email(), recipients)
+            email.attach(f"Quotation_{quotation.quote_ref}.pdf", pdf_bytes, "application/pdf")
+            email.attach_alternative(html_message, "text/html")
+            email.send(fail_silently=True)
+        except Exception as e:
+            print(f"Error sending RFQ email: {e}")
 
     @action(detail=True, methods=['post'])
     def request_requote(self, request, pk=None):
@@ -823,8 +1103,8 @@ class QuotationViewSet(viewsets.ModelViewSet):
               <h2 style="color: #1e3a5f;">Re-quote Requested: {escape(quotation.quote_ref)}</h2>
               <p>Hello,</p>
               <p><strong>{escape(requesting_company)}</strong> has requested a re-quote for <strong>{escape(quotation.quote_ref)}</strong>.</p>
-              <p><strong>Procurement feedback:</strong></p>
-              <div style="background:#f5f5f5;border-left:4px solid #f59e0b;padding:12px;white-space:pre-wrap;">{escape(str(comments or ''))}</div>
+              <p style="font-weight:800;font-size:16px;color:#b45309;">Procurement feedback:</p>
+              <div style="background:#fff7ed;border-left:5px solid #f59e0b;padding:14px;white-space:pre-wrap;font-weight:700;color:#78350f;">{escape(str(comments or ''))}</div>
               <p style="margin: 24px 0;">
                 <a href="{supplier_link}" style="background-color:#2563eb;color:#ffffff;padding:12px 20px;text-decoration:none;border-radius:6px;display:inline-block;font-weight:bold;">
                   Submit Revised Quotation
@@ -836,14 +1116,16 @@ class QuotationViewSet(viewsets.ModelViewSet):
             </div>
             """
             
-            send_mail(
-                subject,
-                message,
-                get_default_from_email(),
-                [email_to],
-                fail_silently=True,
-                html_message=html_message,
-            )
+            requote_recipients = [e.strip() for e in (email_to or "").split(",") if e.strip()]
+            if requote_recipients:
+                send_mail(
+                    subject,
+                    message,
+                    get_default_from_email(),
+                    requote_recipients,
+                    fail_silently=True,
+                    html_message=html_message,
+                )
 
         serializer = self.get_serializer(quotation)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -966,8 +1248,11 @@ class CallOffListViewSet(viewsets.GenericViewSet, viewsets.mixins.ListModelMixin
         from .models import QuotationLineItem
         user = self.request.user
         
-        # Base filter: Quotation must be approved
-        queryset = QuotationLineItem.objects.filter(quotation__status='Approved')
+        # Base filter: Quotation must be approved and converted into a Purchase Order
+        queryset = QuotationLineItem.objects.filter(
+            quotation__status='Approved',
+            quotation__po_created=True,
+        )
         
         if user.role == UserAccount.Role.SUPER_ADMIN:
             qs = queryset
@@ -1018,6 +1303,7 @@ class CallOffListViewSet(viewsets.GenericViewSet, viewsets.mixins.ListModelMixin
         qty = request.data.get('qty')
         price = request.data.get('price')
         expected_delivery = request.data.get('expected_delivery_date')
+        comments = request.data.get('comments') or ''
         call_off_ref = request.data.get('call_off_ref')
         
         if not qty or not price:
@@ -1034,6 +1320,7 @@ class CallOffListViewSet(viewsets.GenericViewSet, viewsets.mixins.ListModelMixin
             qty=qty,
             price=price,
             expected_delivery_date=expected_delivery,
+            comments=comments,
             called_off_by=request.user
             # approved_by can be set later depending on workflow
         )
@@ -1052,6 +1339,13 @@ class ApproveCallOffView(APIView):
         from .models import OrderLineCallOff
         from .pdf_utils import generate_branded_call_off_pdf
         import traceback
+
+        effective_role = request.headers.get("X-Active-Role") or request.user.role
+        if effective_role != UserAccount.Role.PROCUREMENT_DEPARTMENT:
+            return Response(
+                {"detail": "Only the procurement department can approve call-offs."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         
         call_off = get_object_or_404(OrderLineCallOff, pk=pk)
         
@@ -1101,6 +1395,7 @@ class ApproveCallOffView(APIView):
                 'description': line_item.description,
                 'qty': call_off.qty,
                 'expected_delivery': call_off.expected_delivery_date.strftime('%Y-%m-%d') if call_off.expected_delivery_date else 'Not specified',
+                'comments': call_off.comments or 'None',
                 'company_name': company.company_name if company else 'Tresta'
             }
             
@@ -1131,6 +1426,13 @@ class ApproveAllCallOffsView(APIView):
         from django.template.loader import render_to_string
         from .models import OrderLineCallOff
         from .pdf_utils import generate_combined_call_off_pdf
+
+        effective_role = request.headers.get("X-Active-Role") or request.user.role
+        if effective_role != UserAccount.Role.PROCUREMENT_DEPARTMENT:
+            return Response(
+                {"detail": "Only the procurement department can approve call-offs."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         
         # Get all pending call-offs for this PO
         pending_call_offs = OrderLineCallOff.objects.filter(

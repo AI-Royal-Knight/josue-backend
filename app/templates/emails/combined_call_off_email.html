@@ -94,6 +94,8 @@
                         <th>Item Description</th>
                         <th>Qty</th>
                         <th>Price</th>
+                        <th>Expected Delivery</th>
+                        <th>Comments</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -103,6 +105,8 @@
                         <td>{{ co.line_item.description }}</td>
                         <td>{{ co.qty }}</td>
                         <td>£{{ co.price }}</td>
+                        <td>{{ co.expected_delivery_date|default:"Not specified" }}</td>
+                        <td>{{ co.comments|default:"None" }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>

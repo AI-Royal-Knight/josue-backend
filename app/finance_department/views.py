@@ -2,8 +2,9 @@ from rest_framework import viewsets, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from django.utils import timezone
+from django.utils.dateparse import parse_date
 
-from app.procurement_department.models import Quotation
+from app.supplier.models import SupplierInvoice
 from app.account.models import UserAccount, RoleAssignment
 from .serializers import FinanceSupplierInvoiceSerializer
 
@@ -13,43 +14,58 @@ class FinanceSupplierInvoiceViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     pagination_class = None
     http_method_names = ['get', 'patch', 'head', 'options']
-    # Provide a base queryset so drf-spectacular can derive the id type (<int:id>).
-    # The actual filtering is done in get_queryset() at runtime.
-    queryset = Quotation.objects.none()
+    queryset = SupplierInvoice.objects.none()
 
     def get_queryset(self):
         user = self.request.user
 
         if user.role == UserAccount.Role.SUPER_ADMIN:
-            return Quotation.objects.select_related(
-                'project', 'supplier__supplier', 'created_by'
-            ).all()
+            return SupplierInvoice.objects.select_related(
+                'company_supplier__supplier',
+                'submitted_by',
+                'paid_by',
+                'call_off__line_item__quotation__project',
+            ).filter(status__in=[SupplierInvoice.Status.APPROVED, SupplierInvoice.Status.PAID])
 
-        # Get company from user.company field directly (works for admin and finance_dept)
         company = user.company
-
         if not company:
-            # Fall back to role assignment
-            role_assignment = RoleAssignment.objects.filter(
-                user=user, role=user.role
-            ).first()
+            role_assignment = RoleAssignment.objects.filter(user=user, role=user.role).first()
             if role_assignment:
                 company = role_assignment.company
 
         if company:
-            return Quotation.objects.select_related(
-                'project', 'supplier__supplier', 'created_by'
-            ).filter(project__company=company)
+            return SupplierInvoice.objects.select_related(
+                'company_supplier__supplier',
+                'submitted_by',
+                'paid_by',
+                'call_off__line_item__quotation__project',
+            ).filter(
+                company=company,
+                status__in=[SupplierInvoice.Status.APPROVED, SupplierInvoice.Status.PAID],
+            )
 
-        return Quotation.objects.none()
+        return SupplierInvoice.objects.none()
 
-    def perform_update(self, serializer):
-        instance = self.get_object()
-        paid = serializer.validated_data.get('paid', instance.paid)
+    def partial_update(self, request, *args, **kwargs):
+        invoice = self.get_object()
+        paid = request.data.get('paid')
+        if paid is True and invoice.status != SupplierInvoice.Status.PAID:
+            invoice.status = SupplierInvoice.Status.PAID
+            invoice.paid_by = request.user
+            invoice.release_date = parse_date(str(request.data.get('release_date'))) or timezone.now().date()
+        elif paid is False and invoice.status == SupplierInvoice.Status.PAID:
+            invoice.status = SupplierInvoice.Status.APPROVED
+            invoice.paid_by = None
+            invoice.release_date = None
 
-        if paid and not instance.paid:
-            serializer.save(paid_by=self.request.user, release_date=timezone.now().date())
-        elif not paid and instance.paid:
-            serializer.save(paid_by=None, release_date=None)
-        else:
-            serializer.save()
+        if 'finance_comments' in request.data:
+            invoice.finance_comments = request.data.get('finance_comments') or ''
+        if 'date_scheduled' in request.data:
+            raw = request.data.get('date_scheduled')
+            invoice.date_scheduled = parse_date(str(raw)) if raw else None
+        if 'release_date' in request.data and paid is None:
+            raw = request.data.get('release_date')
+            invoice.release_date = parse_date(str(raw)) if raw else None
+
+        invoice.save()
+        return Response(self.get_serializer(invoice).data, status=status.HTTP_200_OK)

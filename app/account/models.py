@@ -575,6 +575,7 @@ class SupplierProfile(BaseModel):
     company_name = models.CharField(max_length=255)
     sort_code = models.CharField(max_length=20, blank=True, null=True)
     account_number = models.CharField(max_length=50, blank=True, null=True)
+    additional_emails = models.JSONField(default=list, blank=True)
     
     class Meta:
         db_table = "supplier_profiles"

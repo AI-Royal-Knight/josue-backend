@@ -4,6 +4,7 @@ from .views import (
     SupplierInvitationAcceptView,
     SupplierInvitationDeclineView,
     SupplierAuthLoginView,
+    SupplierProfileView,
     SupplierCompanyListView,
     SupplierCompanyDetailView,
     SupplierInvoiceListView,
@@ -23,6 +24,7 @@ urlpatterns = [
     path('auth/login/', SupplierAuthLoginView.as_view(), name='supplier-auth-login'),
 
     # Authenticated supplier company, invoice, and call-off endpoints
+    path('profile/', SupplierProfileView.as_view(), name='supplier-profile'),
     path('companies/', SupplierCompanyListView.as_view(), name='supplier-company-list'),
     path('companies/<uuid:pk>/', SupplierCompanyDetailView.as_view(), name='supplier-company-detail'),
     path('invoices/', SupplierInvoiceListView.as_view(), name='supplier-invoice-list'),

@@ -14,6 +14,8 @@ from .serializers import (
     SupplierInvitationAcceptSerializer,
     SupplierCompanyRelationshipSerializer,
     SupplierCompanyUpdateSerializer,
+    SupplierProfileSerializer,
+    SupplierProfileUpdateSerializer,
     SupplierInvoiceSerializer,
     SupplierInvoiceCreateSerializer,
 )
@@ -280,6 +282,48 @@ class SupplierCompanyListView(APIView):
 
         serializer = SupplierCompanyRelationshipSerializer(relationships, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class SupplierProfileView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsSupplier]
+
+    @extend_schema(responses={200: SupplierProfileSerializer})
+    def get(self, request):
+        profile, _ = SupplierProfile.objects.get_or_create(
+            user=request.user,
+            defaults={"company_name": request.user.first_name or request.user.email},
+        )
+        return Response(SupplierProfileSerializer(profile).data, status=status.HTTP_200_OK)
+
+    @extend_schema(request=SupplierProfileUpdateSerializer, responses={200: SupplierProfileSerializer})
+    def patch(self, request):
+        profile, _ = SupplierProfile.objects.get_or_create(
+            user=request.user,
+            defaults={"company_name": request.user.first_name or request.user.email},
+        )
+        serializer = SupplierProfileUpdateSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        data = serializer.validated_data
+        if "company_name" in data and data["company_name"]:
+            profile.company_name = data["company_name"]
+        if "additional_emails" in data:
+            primary = (request.user.email or "").lower().strip()
+            cleaned = []
+            seen = {primary}
+            for email in data["additional_emails"]:
+                e = str(email).lower().strip()
+                if e and e not in seen:
+                    seen.add(e)
+                    cleaned.append(e)
+            profile.additional_emails = cleaned
+        if "sort_code" in data:
+            profile.sort_code = data.get("sort_code") or ""
+        if "account_number" in data:
+            profile.account_number = data.get("account_number") or ""
+        profile.save()
+        return Response(SupplierProfileSerializer(profile).data, status=status.HTTP_200_OK)
 
 
 class SupplierCompanyDetailView(APIView):

@@ -111,6 +111,16 @@ class SupplierInvoice(BaseModel):
 
     procurement_comments = models.TextField(blank=True, default="")
     supplier_comments = models.TextField(blank=True, default="")
+    finance_comments = models.TextField(blank=True, default="")
+    date_scheduled = models.DateField(null=True, blank=True)
+    release_date = models.DateField(null=True, blank=True)
+    paid_by = models.ForeignKey(
+        'account.UserAccount',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="paid_supplier_invoices",
+    )
     processed_by = models.ForeignKey(
         'account.UserAccount',
         on_delete=models.SET_NULL,

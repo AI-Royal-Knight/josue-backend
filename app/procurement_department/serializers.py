@@ -10,7 +10,7 @@ class SupplierProfileSerializer(serializers.ModelSerializer):
     
     class Meta:
         model = SupplierProfile
-        fields = ('id', 'company_name', 'email')
+        fields = ('id', 'company_name', 'email', 'additional_emails')
 
 class CompanySupplierSerializer(serializers.ModelSerializer):
     supplier = SupplierProfileSerializer(read_only=True)
@@ -93,12 +93,14 @@ class InviteSupplierSerializer(serializers.Serializer):
 
 class QuotationLineItemSerializer(serializers.ModelSerializer):
     supplier_attachment_url = serializers.SerializerMethodField()
+    procurement_attachment_url = serializers.SerializerMethodField()
 
     class Meta:
         model = QuotationLineItem
         fields = (
             'id', 'description', 'qty', 'discount', 'per', 'each', 'comments',
             'supplier_price', 'supplier_comment', 'supplier_attachment', 'supplier_attachment_url',
+            'procurement_attachment', 'procurement_attachment_url',
         )
 
     def get_supplier_attachment_url(self, obj):
@@ -107,6 +109,14 @@ class QuotationLineItemSerializer(serializers.ModelSerializer):
             if request:
                 return request.build_absolute_uri(obj.supplier_attachment.url)
             return obj.supplier_attachment.url
+        return None
+
+    def get_procurement_attachment_url(self, obj):
+        if obj.procurement_attachment:
+            request = self.context.get('request')
+            if request:
+                return request.build_absolute_uri(obj.procurement_attachment.url)
+            return obj.procurement_attachment.url
         return None
 
 class QuotationHistorySerializer(serializers.ModelSerializer):
@@ -176,10 +186,14 @@ class QuotationSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         line_items_data = validated_data.pop('line_items', [])
+        line_files = self.context.get('line_files', {}) or {}
         if validated_data.get('po_created') and not validated_data.get('date_po_created'):
             validated_data['date_po_created'] = timezone.localdate()
         quotation = Quotation.objects.create(**validated_data)
-        for item_data in line_items_data:
+        for idx, item_data in enumerate(line_items_data):
+            attachment = line_files.get(idx)
+            if attachment is not None:
+                item_data['procurement_attachment'] = attachment
             QuotationLineItem.objects.create(quotation=quotation, **item_data)
         return quotation
 

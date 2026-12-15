@@ -3,6 +3,23 @@ from app.account.models import UserAccount, CompanySupplier, SupplierProfile, Co
 from .models import SupplierInvitation, SupplierInvoice
 
 
+class SupplierProfileSerializer(serializers.ModelSerializer):
+    email = serializers.EmailField(source="user.email", read_only=True)
+
+    class Meta:
+        model = SupplierProfile
+        fields = ["id", "company_name", "email", "additional_emails", "sort_code", "account_number"]
+
+
+class SupplierProfileUpdateSerializer(serializers.Serializer):
+    company_name = serializers.CharField(max_length=255, required=False)
+    additional_emails = serializers.ListField(
+        child=serializers.EmailField(), required=False, allow_empty=True
+    )
+    sort_code = serializers.CharField(max_length=20, required=False, allow_blank=True, allow_null=True)
+    account_number = serializers.CharField(max_length=50, required=False, allow_blank=True, allow_null=True)
+
+
 class SupplierInvitationDetailSerializer(serializers.ModelSerializer):
     company_name = serializers.CharField(source="company.company_name", read_only=True)
     company_id = serializers.CharField(source="company.id", read_only=True)
