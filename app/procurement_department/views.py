@@ -332,10 +332,14 @@ class ProcurementSupplierInvoiceDetailView(APIView):
             try:
                 from django.core.mail import send_mail
                 from django.utils.html import escape
-                supplier_email = None
-                if invoice.company_supplier and invoice.company_supplier.supplier and invoice.company_supplier.supplier.user:
-                    supplier_email = invoice.company_supplier.supplier.user.email
-                if supplier_email:
+                supplier_emails = []
+                sp = invoice.company_supplier.supplier if invoice.company_supplier else None
+                if sp and sp.user and sp.user.email:
+                    supplier_emails.append(sp.user.email)
+                    for extra in (sp.additional_emails or []):
+                        if extra and extra.lower() not in [e.lower() for e in supplier_emails]:
+                            supplier_emails.append(extra)
+                if supplier_emails:
                     status_label = "Approved" if new_status == SupplierInvoice.Status.APPROVED else "Rejected"
                     subject = f"Supplier Invoice {invoice.invoice_number} {status_label}"
                     comment_text = (comments if comments is not None else invoice.procurement_comments) or ""
@@ -354,7 +358,7 @@ class ProcurementSupplierInvoiceDetailView(APIView):
                       <p>Thank you.</p>
                     </div>
                     """
-                    send_mail(subject, message, get_default_from_email(), [supplier_email], fail_silently=True, html_message=html)
+                    send_mail(subject, message, get_default_from_email(), supplier_emails, fail_silently=True, html_message=html)
             except Exception as e:
                 print(f"Error sending supplier invoice status email: {e}")
 
